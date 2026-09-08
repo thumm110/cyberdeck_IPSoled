@@ -1,6 +1,6 @@
 /*
  * Cyberdeck ESP32-S3 Animation Sketch
- * Organized: Boot → City → Mountain
+ * Organized: Boot → Telemetry → City → Mountain → Ident → Matrix → Scanner → Radar
  */
 
 #include <Arduino_GFX_Library.h>
@@ -22,7 +22,7 @@ INA226_WE ina(INA_ADDRESS);
 // =======================================================
 
 // Enums must be declared before any function uses them
-enum AnimMode : uint8_t { ANIM_CITY = 0, ANIM_MOUNTAIN = 1, ANIM_IDENT = 2, ANIM_MATRIX = 3, ANIM_TELEMETRY = 4, ANIM_COUNT };
+enum AnimMode : uint8_t { ANIM_TELEMETRY = 0, ANIM_CITY = 1, ANIM_MOUNTAIN = 2, ANIM_IDENT = 3, ANIM_MATRIX = 4, ANIM_SCANNER = 5, ANIM_RADAR = 6, ANIM_COUNT };
 enum BtnEvent : uint8_t { BTN_NONE = 0, BTN_SHORT = 1, BTN_LONG = 2 };
 enum BootMode : uint8_t { BOOT_MODE_BOOT, BOOT_MODE_RAIN, BOOT_MODE_TRANSITION, BOOT_MODE_GLITCH, BOOT_MODE_DONE };
 enum BootGlitchItem : uint8_t { BOOT_ITEM_SKULL = 0, BOOT_ITEM_PRE = 1, BOOT_ITEM_TEXT = 2 };
@@ -89,6 +89,8 @@ static int32_t telePrevCurrent = 2147483647L;
 static int32_t telePrevTempTenths = 2147483647L;
 static int32_t telePrevFillW = -1;
 static bool telePrevUnitF = true;
+static int8_t telePrevInaOnline = -1; // -1 forces first draw
+static bool teleForceBarRedraw = false;
 
 // =======================================================
 // 1. HARDWARE CONFIGURATION
@@ -130,7 +132,7 @@ static bool telePrevUnitF = true;
 Arduino_DataBus *bus = new Arduino_HWSPI(TFT_DC, TFT_CS, TFT_SCK, TFT_MOSI, TFT_MISO, &SPI, true);
 Arduino_GFX *gfx = new Arduino_ST7789(bus, TFT_RST, 0, true, PHYS_W, PHYS_H, X_OFFSET, Y_OFFSET);
 
-AnimMode animMode = ANIM_CITY;
+AnimMode animMode = ANIM_TELEMETRY;
 
 // =======================================================
 // 3. COLOR PALETTE
@@ -160,6 +162,7 @@ const uint16_t STAR_BRIGHT = make565(230, 230, 255);
 
 const uint16_t C_WHITE = 0xFFFF;
 const uint16_t C_PURP  = make565(180, 40, 220);
+const uint16_t C_PWR_NUM = make565(235, 120, 255);
 const uint16_t C_GREEN = make565(40, 220, 80);
 const uint16_t C_DARK  = make565(40, 40, 60);
 const uint16_t BOOT_BG = 0x0000;
@@ -433,9 +436,27 @@ void updateINAIfDue() {
 void drawTelemetry() {
 
   char buf[16];
+  const int leftW = (LOG_W * 2) / 3; // 2/3 power panel
+  const int rightX = leftW;
+  const int rightW = LOG_W - rightX; // 1/3 thermal panel
 
-  const int barX = 20, barY = 140, barW = 280, barH = 22;
-  const int centerX = LOG_W / 2;
+  const int panelPad = 8;
+
+  const int vLabelY = 34;
+  const int vValueY = 50;
+  const int cLabelY = 92;
+  const int cValueY = 106;
+  const int statusY = 150;
+
+  const int tempBarW = 12;
+  const int tempBarX = LOG_W - tempBarW - 5; // far-right edge gauge
+  const int tempBarY = 26;
+  const int tempBarH = LOG_H - 40;
+  const int tempInnerW = tempBarW - 2;
+  const int tempInnerH = tempBarH - 2;
+  const int tempAreaX = rightX + panelPad;
+  const int tempAreaW = (tempBarX - 4) - tempAreaX;
+  const int tempValueY = 72;
 
   // ===============================
   // FULL REDRAW
@@ -444,29 +465,32 @@ void drawTelemetry() {
 
     fillRectR(0, 0, LOG_W, LOG_H, C_BLACK);
 
-    // Top strip
-    drawTextR(10, 10, "POWER BUS", C_WHITE, 1);
-
-    // Section labels
-    drawTextR(10, 35, "VOLTAGE", C_WHITE, 1);
-    drawTextR(170, 35, "CURRENT", C_WHITE, 1);
-
-    // Bar frame
-    drawRectR(barX, barY, barW, barH, C_WHITE);
-
-    // Tick marks
-    for (int i = 1; i < 4; i++) {
-      int tx = barX + (barW * i) / 4;
-      drawLineR(tx, barY + 4, tx, barY + barH - 4, C_WHITE);
-    }
-
     telePrevBusCenti = 2147483647L;
     telePrevCurrent = 2147483647L;
     telePrevTempTenths = 2147483647L;
     telePrevFillW = -1;
     telePrevUnitF = !useFahrenheit;
+    telePrevInaOnline = -1;
+    teleForceBarRedraw = true;
 
     telemetryNeedsFullRedraw = false;
+  }
+
+  // Repaint static telemetry chrome every frame so scanline erase doesn't leave holes.
+  drawFastVLineR(rightX, 0, LOG_H, C_DARK);
+
+  drawTextR(10, 10, "POWER BUS", C_WHITE, 1);
+  drawFastHLineR(10, 22, leftW - 20, C_DARK);
+  drawTextR(10, vLabelY, "VOLTAGE", C_WHITE, 1);
+  drawTextR(10, cLabelY, "CURRENT", C_WHITE, 1);
+
+  drawTextR(rightX + panelPad, 10, "THERMAL", C_WHITE, 1);
+  drawFastHLineR(rightX + panelPad, 22, rightW - panelPad * 2, C_DARK);
+
+  drawRectR(tempBarX, tempBarY, tempBarW, tempBarH, C_WHITE);
+  for (int i = 1; i < 4; i++) {
+    int ty = tempBarY + (tempBarH * i) / 4;
+    drawLineR(tempBarX + 3, ty, tempBarX + tempBarW - 4, ty, C_DARK);
   }
 
   // ===============================
@@ -475,10 +499,13 @@ void drawTelemetry() {
   int32_t busCenti = (int32_t)lroundf(busVoltage * 100.0f);
   if (busCenti != telePrevBusCenti) {
 
-    fillRectR(10, 50, 120, 20, C_BLACK);
+    fillRectR(10, vValueY, leftW - 20, 30, C_BLACK);
     dtostrf(busVoltage, 1, 2, buf);
-    drawTextR180(10, 50, buf, C_WHITE, 2);
-    drawTextR(90, 50, "V", C_WHITE, 2);
+    drawTextR180(10, vValueY, buf, C_PWR_NUM, 3);
+
+    int valueLen = strlen(buf);
+    int unitX = 10 + (valueLen * 18) + 4;
+    drawTextR(unitX, vValueY + 7, "V", C_PWR_NUM, 1);
 
     telePrevBusCenti = busCenti;
   }
@@ -486,16 +513,27 @@ void drawTelemetry() {
   int32_t currRounded = (int32_t)lroundf(current_mA);
   if (currRounded != telePrevCurrent) {
 
-    fillRectR(170, 50, 120, 20, C_BLACK);
+    fillRectR(10, cValueY, leftW - 20, 26, C_BLACK);
     dtostrf(current_mA, 1, 0, buf);
-    drawTextR180(170, 50, buf, C_WHITE, 2);
-    drawTextR(240, 50, "mA", C_WHITE, 2);
+    drawTextR180(10, cValueY, buf, C_PWR_NUM, 2);
+
+    int valueLen = strlen(buf);
+    int unitX = 10 + (valueLen * 12) + 4;
+    drawTextR(unitX, cValueY + 4, "MA", C_PWR_NUM, 1);
 
     telePrevCurrent = currRounded;
   }
 
+  // Status line in power panel (redraw only when state changes to avoid flicker)
+  int8_t inaOnlineState = inaPresent ? 1 : 0;
+  if (inaOnlineState != telePrevInaOnline) {
+    fillRectR(10, statusY, leftW - 20, 10, C_BLACK);
+    drawTextR(10, statusY, inaPresent ? "STATUS INA ONLINE" : "STATUS INA OFFLINE", C_DARK, 1);
+    telePrevInaOnline = inaOnlineState;
+  }
+
   // ===============================
-  // TEMPERATURE (BIG CENTER READOUT)
+  // TEMPERATURE (RIGHT PANEL READOUT)
   // ===============================
   float displayTemp = tempFiltered;
 
@@ -504,29 +542,29 @@ void drawTelemetry() {
   if ((tempTenths != telePrevTempTenths) ||
       (telePrevUnitF != useFahrenheit)) {
 
-    fillRectR(0, 80, LOG_W, 40, C_BLACK);
+    fillRectR(tempAreaX, tempValueY, tempAreaW, 34, C_BLACK);
 
     uint16_t tempColor = tempToColor(displayTemp);
 
     dtostrf(displayTemp, 1, 1, buf);
 
-    int textWidth = strlen(buf) * 24;
-    int tx = centerX - textWidth / 2;
+    int textWidth = strlen(buf) * 18;
+    int tx = tempAreaX + (tempAreaW - textWidth) / 2;
 
     // Draw temp using 180 glyph orientation to keep numerals upright on this panel mapping.
-    drawTextR180(tx + 2, 82, buf, C_BLACK, 4); // shadow
-    drawTextR180(tx, 80, buf, tempColor, 4);   // main temp
+    drawTextR180(tx + 1, tempValueY + 1, buf, C_BLACK, 3); // shadow
+    drawTextR180(tx, tempValueY, buf, tempColor, 3);       // main temp
     // Unit glyphs render correctly with normal rotated text in this panel mapping.
-    drawTextR(tx + textWidth + 8, 92,
+    drawTextR(tx + textWidth + 2, tempValueY + 8,
               useFahrenheit ? "F" : "C",
-              tempColor, 2);
+              tempColor, 1);
 
     telePrevTempTenths = tempTenths;
     telePrevUnitF = useFahrenheit;
   }
 
   // ===============================
-  // TEMP BAR
+  // TEMP BAR (VERTICAL RIGHT EDGE)
   // ===============================
   float minT = useFahrenheit ? 60.0f : 15.0f;
   float maxT = useFahrenheit ? 120.0f : 50.0f;
@@ -535,7 +573,7 @@ void drawTelemetry() {
   float pct = (displayTemp - minT) / range;
   pct = constrain(pct, 0.0f, 1.0f);
 
-  int fillW = (int)(barW * pct);
+  int fillH = (int)(tempInnerH * pct);
 
   uint16_t tempColor = tempToColor(displayTemp);
 
@@ -549,45 +587,45 @@ void drawTelemetry() {
     );
   }
 
-  if (fillW != telePrevFillW) {
+  if (fillH != telePrevFillW || teleForceBarRedraw) {
 
-    fillRectR(barX + 1, barY + 1, barW - 2, barH - 2, C_BLACK);
+    fillRectR(tempBarX + 1, tempBarY + 1, tempInnerW, tempInnerH, C_BLACK);
 
-    if (fillW > 2) {
-      fillRectR(barX + 1, barY + 1,
-                fillW - 2,
-                barH - 2,
+    if (fillH > 0) {
+      int fillY = tempBarY + 1 + (tempInnerH - fillH);
+      fillRectR(tempBarX + 1, fillY,
+                tempInnerW,
+                fillH,
                 tempColor);
     }
 
-    telePrevFillW = fillW;
+    telePrevFillW = fillH;
+    teleForceBarRedraw = false;
   }
 
   // ===============================
   // SUBTLE SCANLINE LIFE
   // ===============================
-  if (millis() - lastScanlineTick > 40) {
+  if (millis() - lastScanlineTick > 32) {
     lastScanlineTick = millis();
 
-    // Keep scanline from erasing telemetry content rows that are not continuously redrawn.
-    auto isTelemetryProtectedRow = [](int y) -> bool {
-      if (y >= 10  && y <= 16)  return true; // POWER BUS
-      if (y >= 35  && y <= 41)  return true; // labels
-      if (y >= 50  && y <= 64)  return true; // voltage/current values
-      if (y >= 80  && y <= 119) return true; // temperature readout
-      if (y >= 140 && y <= 161) return true; // temperature bar + border
-      return false;
-    };
-    if (!isTelemetryProtectedRow(scanlineY)) {
-      fillRectR(0, scanlineY, LOG_W, 1, C_BLACK);
-    }
+    // Full-width scanline test mode.
+    int erasedY = scanlineY;
+    fillRectR(0, erasedY, LOG_W, 1, C_BLACK);
 
     scanlineY++;
     if (scanlineY >= LOG_H) scanlineY = 0;
 
-    if (!isTelemetryProtectedRow(scanlineY)) {
-      drawLineR(0, scanlineY, LOG_W, scanlineY, gfx->color565(20,20,20));
-    }
+    uint8_t glow = (uint8_t)random(14, 34); // wider variation makes jitter more visible
+    if (random(0, 8) == 0) glow = (uint8_t)random(34, 46); // occasional brighter pulse
+    drawLineR(0, scanlineY, LOG_W - 1, scanlineY, gfx->color565(glow, glow, glow));
+
+    // Force dynamic blocks to repaint after their row was erased by scanline.
+    if (erasedY >= vValueY && erasedY < (vValueY + 30)) telePrevBusCenti = 2147483647L;
+    if (erasedY >= cValueY && erasedY < (cValueY + 26)) telePrevCurrent = 2147483647L;
+    if (erasedY >= tempValueY && erasedY < (tempValueY + 34)) telePrevTempTenths = 2147483647L;
+    if (erasedY >= statusY && erasedY < (statusY + 10)) telePrevInaOnline = -1;
+    if (erasedY >= (tempBarY + 1) && erasedY < (tempBarY + 1 + tempInnerH)) teleForceBarRedraw = true;
   }
 }
 
@@ -1290,11 +1328,11 @@ static void runCyberdeckBootSequence(bool holdUntilPress = false) {
   bootStartPicked = false;
 
   // --- NEW: run scanline first ---
-  ident.mode = IDENT_SCANLINE;
+  ident.mode = IDENT_LOCKON;
   identEnter();
 
   uint32_t scanStart = millis();
-  while (millis() - scanStart < 2200) {
+  while (millis() - scanStart < 4500) {
     identRun();
     delay(16);
   }
@@ -1869,6 +1907,284 @@ static void updateMatrixRain() {
 }
 
 // =======================================================
+// 11.75 SIGNAL SCANNER ANIMATION
+// =======================================================
+
+#define SCAN_BIN_COUNT 40
+static uint8_t scanLevels[SCAN_BIN_COUNT];
+static uint8_t scanPeaks[SCAN_BIN_COUNT];
+static uint8_t scanPrevHeights[SCAN_BIN_COUNT];
+static int16_t scanSweepX = 0;
+static int16_t scanPrevSweepX = -1;
+static uint32_t scanLastUpdate = 0;
+static uint32_t scanBurstUntil = 0;
+
+static inline uint16_t scannerGridColAtX(int16_t x, int16_t plotX) {
+  int16_t rel = x - plotX;
+  return (rel % 40 == 0) ? make565(34, 40, 58) : make565(16, 20, 30);
+}
+
+static void initSignalScannerScene() {
+  gfx->fillScreen(C_BLACK);
+
+  drawTextR(8, 8, "SIGNAL SCANNER", C_WHITE, 1);
+  drawFastHLineR(8, 20, LOG_W - 16, C_DARK);
+  drawTextR(8, LOG_H - 11, "CH SWEEP", C_DARK, 1);
+
+  const int16_t plotX = 8;
+  const int16_t plotY = 26;
+  const int16_t plotW = LOG_W - 16;
+  const int16_t plotH = LOG_H - 40;
+
+  drawRectR(plotX, plotY, plotW, plotH, C_DARK);
+  for (int16_t x = plotX + 1; x < (plotX + plotW - 1); x++) {
+    drawFastVLineR(x, plotY + 1, plotH - 2, scannerGridColAtX(x, plotX));
+  }
+  for (int16_t y = plotY + 16; y < (plotY + plotH - 1); y += 16) {
+    drawFastHLineR(plotX + 1, y, plotW - 2, make565(20, 24, 34));
+  }
+
+  for (int i = 0; i < SCAN_BIN_COUNT; i++) {
+    scanLevels[i] = random(3, 18);
+    scanPeaks[i] = scanLevels[i];
+    scanPrevHeights[i] = 255; // force first bar repaint
+  }
+
+  scanSweepX = plotX + 1;
+  scanPrevSweepX = -1;
+  scanLastUpdate = 0;
+  scanBurstUntil = 0;
+}
+
+static void updateSignalScanner() {
+  const uint32_t now = millis();
+  if (now - scanLastUpdate < 28) return;
+  scanLastUpdate = now;
+
+  const int16_t plotX = 8;
+  const int16_t plotY = 26;
+  const int16_t plotW = LOG_W - 16;
+  const int16_t plotH = LOG_H - 40;
+  const int16_t innerX = plotX + 1;
+  const int16_t innerY = plotY + 1;
+  const int16_t innerW = plotW - 2;
+  const int16_t innerH = plotH - 2;
+
+  // Restore previous sweep column to grid color.
+  if (scanPrevSweepX >= innerX && scanPrevSweepX < (innerX + innerW)) {
+    drawFastVLineR(scanPrevSweepX, innerY, innerH, scannerGridColAtX(scanPrevSweepX, plotX));
+  }
+
+  // Advance sweep.
+  scanSweepX += 3;
+  if (scanSweepX >= (innerX + innerW)) scanSweepX = innerX;
+  scanPrevSweepX = scanSweepX;
+  drawFastVLineR(scanSweepX, innerY, innerH, make565(90, 210, 255));
+
+  bool burstActive = (now < scanBurstUntil);
+
+  // Update levels and peaks.
+  for (int i = 0; i < SCAN_BIN_COUNT; i++) {
+    int16_t x0 = innerX + (int16_t)((i * innerW) / SCAN_BIN_COUNT);
+    int16_t x1 = innerX + (int16_t)(((i + 1) * innerW) / SCAN_BIN_COUNT);
+    int16_t center = (x0 + x1) / 2;
+    int16_t dist = abs(center - scanSweepX);
+
+    int level = (int)scanLevels[i];
+    level -= random(1, 4);
+    if (level < 0) level = 0;
+
+    int baseNoise = random(2, 14);
+    if (baseNoise > level) level = baseNoise;
+
+    int16_t influence = (x1 - x0) * 2;
+    if (influence < 4) influence = 4;
+    if (dist < influence) {
+      int hit = random(20, 86);
+      if (burstActive) hit = random(45, 100);
+      if (hit > level) level = hit;
+    } else if (random(0, 60) == 0) {
+      int spike = random(26, 72);
+      if (spike > level) level = spike;
+    }
+
+    if (level > 100) level = 100;
+    scanLevels[i] = (uint8_t)level;
+
+    if (scanLevels[i] > scanPeaks[i]) {
+      scanPeaks[i] = scanLevels[i];
+    } else if (scanPeaks[i] > 0 && random(0, 3) == 0) {
+      scanPeaks[i]--;
+    }
+  }
+
+  // Repaint bars.
+  for (int i = 0; i < SCAN_BIN_COUNT; i++) {
+    int16_t x0 = innerX + (int16_t)((i * innerW) / SCAN_BIN_COUNT);
+    int16_t x1 = innerX + (int16_t)(((i + 1) * innerW) / SCAN_BIN_COUNT);
+    int16_t bx = x0;
+    int16_t bw = (x1 - x0) - 1;
+    if (bw < 1) bw = 1;
+
+    uint8_t h = (uint8_t)((scanLevels[i] * (innerH - 2)) / 100);
+    if (h != scanPrevHeights[i] || random(0, 12) == 0) {
+      fillRectR(bx, innerY, bw, innerH, C_BLACK);
+
+      if (h > 0) {
+        int16_t by = innerY + innerH - h;
+        uint16_t barCol = lerp565(make565(20, 150, 90), make565(130, 240, 190), scanLevels[i] * 2);
+        fillRectR(bx, by, bw, h, barCol);
+      }
+
+      uint8_t ph = (uint8_t)((scanPeaks[i] * (innerH - 2)) / 100);
+      if (ph > 0) {
+        int16_t py = innerY + innerH - ph;
+        drawFastHLineR(bx, py, bw, make565(180, 230, 255));
+      }
+      scanPrevHeights[i] = h;
+    }
+  }
+
+  drawTextR(80, LOG_H - 11, burstActive ? "BURST" : "TRACK", C_DARK, 1);
+}
+
+// =======================================================
+// 11.9 RADAR SWEEP ANIMATION
+// =======================================================
+
+#define RADAR_BLIP_COUNT 24
+struct RadarBlip {
+  int16_t deg;
+  int16_t radius;
+  uint8_t life;
+  uint8_t strength;
+};
+
+static RadarBlip radarBlips[RADAR_BLIP_COUNT];
+static uint32_t radarLastUpdate = 0;
+static uint32_t radarBurstUntil = 0;
+static int16_t radarSweepDeg = 0;
+static int8_t radarSweepDir = 1; // +1 rightward, -1 leftward
+
+static const int16_t RADAR_CX = LOG_W / 2;
+static const int16_t RADAR_CY = LOG_H - 2;
+static const int16_t RADAR_R = 138;
+
+static inline int16_t radarWrapSemiDeg(int16_t d) {
+  while (d < 180) d += 180;
+  while (d >= 360) d -= 180;
+  return d;
+}
+
+static void radarDrawArcApprox(int16_t cx, int16_t cy, int16_t r, uint16_t col) {
+  for (int16_t d = 180; d < 360; d += 6) {
+    float a = d * 0.0174532925f;
+    int16_t x = cx + (int16_t)lroundf(cosf(a) * r);
+    int16_t y = cy + (int16_t)lroundf(sinf(a) * r);
+    drawPixelR(x, y, col);
+  }
+}
+
+static void radarSpawnBlip(bool nearSweep, uint8_t lifeBoost) {
+  for (int i = 0; i < RADAR_BLIP_COUNT; i++) {
+    if (radarBlips[i].life != 0) continue;
+    int16_t d = nearSweep ? (radarSweepDeg + random(-16, 17)) : random(180, 360);
+    radarBlips[i].deg = radarWrapSemiDeg(d);
+    radarBlips[i].radius = random(8, RADAR_R - 3);
+    int life = (int)random(38, 92) + (int)lifeBoost;
+    if (life > 255) life = 255;
+    radarBlips[i].life = (uint8_t)life;
+    radarBlips[i].strength = (uint8_t)random(150, 256);
+    return;
+  }
+}
+
+static void initRadarScene() {
+  gfx->fillScreen(C_BLACK);
+  drawTextR(8, 8, "RADAR SWEEP", C_WHITE, 1);
+  drawFastHLineR(8, 20, LOG_W - 16, C_DARK);
+  drawTextR(8, LOG_H - 11, "SECTOR A", C_DARK, 1);
+
+  radarSweepDeg = 180; // start at left edge for left->right sweep
+  radarSweepDir = 1;
+  radarLastUpdate = 0;
+  radarBurstUntil = 0;
+  for (int i = 0; i < RADAR_BLIP_COUNT; i++) radarBlips[i].life = 0;
+  for (int i = 0; i < 7; i++) radarSpawnBlip(false, 0);
+}
+
+static void updateRadarSweep() {
+  uint32_t now = millis();
+  if (now - radarLastUpdate < 60) return; // softer refresh to reduce visible flicker
+  radarLastUpdate = now;
+
+  bool burstActive = (now < radarBurstUntil);
+
+  // Clear just upper semicircle viewport.
+  fillRectR(RADAR_CX - RADAR_R - 2, RADAR_CY - RADAR_R - 2, (RADAR_R * 2) + 4, RADAR_R + 4, C_BLACK);
+
+  // Radar grid (upper half).
+  radarDrawArcApprox(RADAR_CX, RADAR_CY, RADAR_R, make565(30, 90, 70));
+  radarDrawArcApprox(RADAR_CX, RADAR_CY, (RADAR_R * 2) / 3, make565(24, 70, 56));
+  radarDrawArcApprox(RADAR_CX, RADAR_CY, RADAR_R / 3, make565(20, 58, 46));
+  drawLineR(RADAR_CX - RADAR_R, RADAR_CY, RADAR_CX + RADAR_R, RADAR_CY, make565(18, 56, 44));
+  drawLineR(RADAR_CX, RADAR_CY - RADAR_R, RADAR_CX, RADAR_CY, make565(18, 56, 44));
+
+  // Ambient blips + burst injection.
+  if (random(0, 14) == 0) radarSpawnBlip(false, 0);
+  if (burstActive) {
+    radarSpawnBlip(true, 28);
+    if (random(0, 4) == 0) radarSpawnBlip(true, 20);
+  }
+
+  // Draw and decay blips.
+  for (int i = 0; i < RADAR_BLIP_COUNT; i++) {
+    if (radarBlips[i].life == 0) continue;
+    float a = radarBlips[i].deg * 0.0174532925f;
+    int16_t x = RADAR_CX + (int16_t)lroundf(cosf(a) * radarBlips[i].radius);
+    int16_t y = RADAR_CY + (int16_t)lroundf(sinf(a) * radarBlips[i].radius);
+    if (y <= RADAR_CY &&
+        (x - RADAR_CX) * (x - RADAR_CX) + (y - RADAR_CY) * (y - RADAR_CY) <= (RADAR_R * RADAR_R)) {
+      uint8_t fade = (uint8_t)min(255, ((int)radarBlips[i].life * 3));
+      uint8_t mix = (uint8_t)((((uint16_t)fade) * radarBlips[i].strength) / 255);
+      uint16_t c = lerp565(C_BLACK, make565(120, 255, 190), mix);
+      drawPixelR(x, y, c);
+      if (mix > 170) {
+        if (x + 1 < LOG_W) drawPixelR(x + 1, y, c);
+        if (x > 0) drawPixelR(x - 1, y, c);
+        if (y < RADAR_CY) drawPixelR(x, y + 1, c);
+        if (y > 0) drawPixelR(x, y - 1, c);
+      }
+    }
+    radarBlips[i].life--;
+  }
+
+  // Sweep line with dim tail.
+  radarSweepDeg += (int16_t)(radarSweepDir * 2); // slower sweep movement
+  if (radarSweepDeg >= 359) {
+    radarSweepDeg = 359;
+    radarSweepDir = -1;
+  } else if (radarSweepDeg <= 180) {
+    radarSweepDeg = 180;
+    radarSweepDir = 1;
+  }
+  for (int t = 5; t >= 0; t--) {
+    int16_t d = radarSweepDeg - (int16_t)(radarSweepDir * t * 5);
+    if (d < 180 || d > 359) continue;
+    float a = d * 0.0174532925f;
+    int16_t x2 = RADAR_CX + (int16_t)lroundf(cosf(a) * RADAR_R);
+    int16_t y2 = RADAR_CY + (int16_t)lroundf(sinf(a) * RADAR_R);
+    uint8_t mix = (uint8_t)(170 - t * 22); // dimmer sweep tail to calm shimmer
+    drawLineR(RADAR_CX, RADAR_CY, x2, y2, lerp565(C_BLACK, make565(120, 255, 215), mix));
+  }
+  drawPixelR(RADAR_CX, RADAR_CY, make565(170, 255, 230));
+
+  // Dynamic status label.
+  fillRectR(70, LOG_H - 11, 120, 8, C_BLACK);
+  drawTextR(70, LOG_H - 11, burstActive ? "BURST LOCK" : "PASSIVE SCAN", C_DARK, 1);
+}
+
+// =======================================================
 // 12. MODE MANAGEMENT
 // =======================================================
 
@@ -1886,6 +2202,10 @@ void setAnimMode(AnimMode m) {
     identEnter();
   } else if (animMode == ANIM_MATRIX) {
     initMatrixScene();
+  } else if (animMode == ANIM_SCANNER) {
+    initSignalScannerScene();
+  } else if (animMode == ANIM_RADAR) {
+    initRadarScene();
   } else if (animMode == ANIM_TELEMETRY) {
     telemetryNeedsFullRedraw = true;
     drawTelemetry();
@@ -1906,6 +2226,13 @@ void handleAnimInteraction() {
     matrixFlashColor = newCol;
     interactionStartMs = millis();
     interactionActive = true;
+  }
+  else if (animMode == ANIM_SCANNER) {
+    scanBurstUntil = millis() + 900;
+  }
+  else if (animMode == ANIM_RADAR) {
+    radarBurstUntil = millis() + 1200;
+    for (int i = 0; i < 8; i++) radarSpawnBlip(true, 42);
   }
 
   else if (animMode == ANIM_CITY) {
@@ -1981,7 +2308,7 @@ void setup() {
   
   lastCloudUpdate = millis();
   lastTwinkle = millis();
-  setAnimMode(ANIM_CITY);
+  setAnimMode(ANIM_TELEMETRY);
 }
 
 void loop() {
@@ -2023,6 +2350,10 @@ void loop() {
     identRun();
   } else if (animMode == ANIM_MATRIX) {
     updateMatrixRain();
+  } else if (animMode == ANIM_SCANNER) {
+    updateSignalScanner();
+  } else if (animMode == ANIM_RADAR) {
+    updateRadarSweep();
   } else if (animMode == ANIM_TELEMETRY) {
     drawTelemetry();
   }
